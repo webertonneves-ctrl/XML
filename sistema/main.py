@@ -23,7 +23,7 @@ from core.xml_classifier import XmlClassificacao, XmlClassifier, extrair_emit_de
 from database.db_handler import DBHandler
 from models.cliente import Cliente
 
-APP_VERSION = "V8.5 LOOP NSU 137 PARCIAL + VENDAS 55/65 + CANCELADAS - 2026-05-06"
+APP_VERSION = "V8.6 MANIFESTACAO DESTINATARIO 210210 - 2026-06-14"
 MODELOS_NOTA_PERMITIDOS = {"55", "65"}
 DATA_INICIO_HISTORICO_PADRAO = date(2026, 1, 1)
 
@@ -327,6 +327,7 @@ class NFeDownloader:
             "Arquivos Externos Lidos": 0,
             "Arquivos Externos Ignorados": 0,
             "Vendas Externas Ignoradas Nao Emitidas Pela Empresa": 0,
+            "Pendencias Manifestacao": self.db.count_pendencias_manifestacao(cliente.get("cnpj")),
             "Ambiente": "homologacao" if self.homologacao else "producao",
             "Bloqueio SEFAZ Ativo": "nao",
             "Bloqueado Ate": "",
@@ -966,9 +967,9 @@ class NFeDownloader:
 
 
 def build_cli() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Downloader NF-e V8.5: entradas via DFe com loop NSU corrigido para cStat 137 parcial; vendas 55/65 por fonte externa. Salva somente XML completo; eventos só controlam cancelamento.")
+    parser = argparse.ArgumentParser(description="Downloader NF-e V8.6: entradas via DFe + Manifestação do Destinatário 210210. Salva somente XML completo; eventos só controlam cancelamento.")
     parser.add_argument("--excel", type=Path, help="Planilha de clientes")
-    parser.add_argument("--acao", choices=["entradas", "saidas", "ambos", "empresa", "atualizar_todos"], required=True)
+    parser.add_argument("--acao", choices=["entradas", "saidas", "ambos", "empresa", "atualizar_todos", "manifestar"], required=True)
     parser.add_argument("--cnpj", type=str, help="CNPJ específico para --acao empresa")
     parser.add_argument("--fonte-saidas", "--fonte-xmls", dest="fonte_saidas", type=Path, help="Pasta, ZIP ou XML com XMLs completos de VENDAS 55/65 exportados por Portal/ERP/emissor")
     parser.add_argument("--homologacao", action="store_true")
@@ -987,8 +988,35 @@ def build_cli() -> argparse.ArgumentParser:
 
 if __name__ == "__main__":
     print(f"NF-e Downloader | {APP_VERSION}")
-    print("V8.5: bloqueio SEFAZ inteligente + loop NSU corrigido para cStat 137 parcial. Carga inicial desde 01/01/2026. Salva somente XML completo 55/65; resumos viram pendências.")
+    print("V8.6: Manifestação do Destinatário 210210 + bloqueio SEFAZ + loop NSU corrigido. Salva somente XML completo 55/65.")
     args = build_cli().parse_args()
+
+    if args.acao == "manifestar":
+        from services.manifestacao_service import ManifestacaoService
+        db_path = Path("database/nfe_downloader.db")
+        download_dir = args.download_dir if hasattr(args, "download_dir") else Path("downloads")
+        db = DBHandler(db_path)
+        clientes = db.fetch_clientes()
+        if not clientes:
+            print("Nenhuma empresa cadastrada.")
+        else:
+            svc = ManifestacaoService(download_dir, db_path, homologacao=args.homologacao)
+            for cliente in clientes:
+                pendencias = db.count_pendencias_manifestacao(cnpj=cliente["cnpj"])
+                if pendencias == 0:
+                    print(f"[Manif] {cliente.get('razao_social', cliente['cnpj'])}: sem pendências.")
+                    continue
+                print(f"[Manif] {cliente.get('razao_social', cliente['cnpj'])}: {pendencias} pendência(s)...")
+                res = svc.processar_pendencias_empresa(
+                    cliente,
+                    tipo_evento="210210",
+                    max_items=50,
+                    log_callback=print,
+                )
+                print(f"  -> manifestadas={res['manifestadas']} resolvidas={res['resolvidas']} erros={res['erros']} rejeitadas={res['rejeitadas']}")
+        import sys
+        sys.exit(0)
+
     periodo = montar_periodo(args.data_inicial, args.data_final, args.todos_periodos)
     if periodo:
         print(f"Período contábil: {periodo.inicial.strftime('%d/%m/%Y')} a {periodo.final.strftime('%d/%m/%Y')}")

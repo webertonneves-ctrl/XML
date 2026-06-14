@@ -20,7 +20,7 @@ from repositories.company_repository import CompanyRepository
 from repositories.settings_repository import AppSettings, SettingsRepository
 from services.execution_service import ExecutionService
 
-APP_TITLE = "NF-e Downloader V8.2 PRO"
+APP_TITLE = "NF-e Downloader V8.6 PRO"
 
 
 class CompanyDialog(ctk.CTkToplevel):
@@ -105,7 +105,7 @@ class NFeDownloaderGUI(ctk.CTk):
     def _build_layout(self):
         header = ctk.CTkFrame(self, height=72)
         header.pack(fill="x", padx=16, pady=(16, 8))
-        ctk.CTkLabel(header, text="NF-e Downloader V8.2 PRO", font=ctk.CTkFont(size=24, weight="bold")).pack(side="left", padx=18)
+        ctk.CTkLabel(header, text="NF-e Downloader V8.6 PRO", font=ctk.CTkFont(size=24, weight="bold")).pack(side="left", padx=18)
         self.status_label = ctk.CTkLabel(header, text="Status: pronto", font=ctk.CTkFont(size=14))
         self.status_label.pack(side="left", padx=22)
         self.run_button = ctk.CTkButton(header, text="Executar Agora", width=160, height=38, command=self.run_now)
@@ -117,12 +117,14 @@ class NFeDownloaderGUI(ctk.CTk):
         self.tabs.pack(fill="both", expand=True, padx=16, pady=(4, 16))
         self.tab_dashboard = self.tabs.add("Dashboard")
         self.tab_empresas = self.tabs.add("Empresas")
+        self.tab_pendencias = self.tabs.add("Pendências")
         self.tab_logs = self.tabs.add("Logs")
         self.tab_config = self.tabs.add("Configurações")
         self.tab_servico = self.tabs.add("Agendamento/Serviço")
 
         self._build_dashboard()
         self._build_companies()
+        self._build_pendencias()
         self._build_logs()
         self._build_config()
         self._build_service_tab()
@@ -131,7 +133,7 @@ class NFeDownloaderGUI(ctk.CTk):
         self.cards = {}
         card_frame = ctk.CTkFrame(self.tab_dashboard)
         card_frame.pack(fill="x", padx=12, pady=12)
-        for title in ["Empresas", "Entradas XML", "Saídas XML", "Bloqueios SEFAZ", "Última Execução"]:
+        for title in ["Empresas", "Entradas XML", "Saídas XML", "Bloqueios SEFAZ", "Pendências Manif.", "Última Execução"]:
             card = ctk.CTkFrame(card_frame, width=200, height=96)
             card.pack(side="left", fill="both", expand=True, padx=8, pady=8)
             ctk.CTkLabel(card, text=title, font=ctk.CTkFont(size=13)).pack(anchor="w", padx=14, pady=(12, 2))
@@ -162,6 +164,233 @@ class NFeDownloaderGUI(ctk.CTk):
             self.company_tree.heading(col, text=title)
             self.company_tree.column(col, width=width, anchor="w")
         self.company_tree.pack(fill="both", expand=True, padx=18, pady=(0, 16))
+
+    def _build_pendencias(self):
+        # Filter bar
+        filter_frame = ctk.CTkFrame(self.tab_pendencias)
+        filter_frame.pack(fill="x", padx=12, pady=(12, 4))
+        ctk.CTkLabel(filter_frame, text="Empresa:").pack(side="left", padx=(8, 4), pady=8)
+        self.pend_empresa_var = ctk.StringVar(value="Todas")
+        self.pend_empresa_combo = ctk.CTkComboBox(filter_frame, variable=self.pend_empresa_var, width=260, values=["Todas"])
+        self.pend_empresa_combo.pack(side="left", padx=4, pady=8)
+        ctk.CTkLabel(filter_frame, text="Status:").pack(side="left", padx=(16, 4), pady=8)
+        self.pend_status_var = ctk.StringVar(value="pendente")
+        self.pend_status_combo = ctk.CTkComboBox(
+            filter_frame,
+            variable=self.pend_status_var,
+            width=180,
+            values=["pendente", "manifestado", "resolvida", "erro_manifestacao", "todos"],
+        )
+        self.pend_status_combo.pack(side="left", padx=4, pady=8)
+        ctk.CTkButton(filter_frame, text="Aplicar", width=90, command=self.refresh_pendencias).pack(side="left", padx=12, pady=8)
+
+        # Treeview
+        cols = ("empresa", "cnpj", "chave", "data_emissao", "cnpj_emitente", "valor_total", "nsu", "status")
+        self.pend_tree = ttk.Treeview(self.tab_pendencias, columns=cols, show="headings", height=14)
+        col_widths = [200, 120, 360, 95, 130, 90, 130, 120]
+        for col, width in zip(cols, col_widths):
+            self.pend_tree.heading(col, text=col.upper().replace("_", " "))
+            self.pend_tree.column(col, width=width, anchor="w")
+        self.pend_tree.pack(fill="both", expand=True, padx=18, pady=(4, 4))
+
+        # Action buttons
+        btn_frame = ctk.CTkFrame(self.tab_pendencias)
+        btn_frame.pack(fill="x", padx=12, pady=(4, 12))
+        ctk.CTkButton(btn_frame, text="Manifestar Selecionadas", command=self._manifestar_selecionadas).pack(side="left", padx=6, pady=8)
+        ctk.CTkButton(btn_frame, text="Reconsultar Selecionadas", command=self._reconsultar_selecionadas).pack(side="left", padx=6, pady=8)
+        ctk.CTkButton(btn_frame, text="Processar Tudo", fg_color="#1a5e1a", command=self._processar_tudo_pendencias).pack(side="left", padx=6, pady=8)
+        ctk.CTkButton(btn_frame, text="Atualizar Lista", command=self.refresh_pendencias).pack(side="right", padx=6, pady=8)
+
+    def refresh_pendencias(self):
+        status_filter = self.pend_status_var.get()
+        empresa_filter = self.pend_empresa_var.get()
+        cnpj_filter = None
+        if empresa_filter and empresa_filter != "Todas":
+            # Extract CNPJ from combo value "Razao Social (CNPJ)"
+            import re as _re
+            m = _re.search(r"\((\d{14})\)", empresa_filter)
+            if m:
+                cnpj_filter = m.group(1)
+        rows = self.company_repo.db.listar_pendencias_manifestacao(
+            cnpj=cnpj_filter,
+            status=status_filter if status_filter != "todos" else None,
+            limit=500,
+        )
+        for i in self.pend_tree.get_children():
+            self.pend_tree.delete(i)
+        for r in rows:
+            empresa = r.get("razao_social") or r.get("cnpj_empresa", "")
+            self.pend_tree.insert("", "end", iid=f"{r['cnpj_empresa']}|{r['chave_nfe']}", values=(
+                empresa,
+                r.get("cnpj_empresa", ""),
+                r.get("chave_nfe", ""),
+                str(r.get("data_emissao", "") or "")[:10],
+                r.get("cnpj_emitente", ""),
+                r.get("valor_total", ""),
+                r.get("nsu", ""),
+                r.get("status", ""),
+            ))
+        # Update empresa combo
+        empresas = ["Todas"] + [
+            f"{c.get('razao_social', c['cnpj'])} ({c['cnpj']})"
+            for c in self.company_repo.list_companies()
+        ]
+        self.pend_empresa_combo.configure(values=empresas)
+
+    def _get_selected_pendencias(self) -> list[tuple[str, str]]:
+        """Return list of (cnpj_empresa, chave_nfe) for selected rows."""
+        result = []
+        for iid in self.pend_tree.selection():
+            parts = iid.split("|", 1)
+            if len(parts) == 2:
+                result.append((parts[0], parts[1]))
+        return result
+
+    def _manifestar_selecionadas(self):
+        selected = self._get_selected_pendencias()
+        if not selected:
+            from tkinter import messagebox as _mb
+            _mb.showwarning("Pendências", "Selecione ao menos uma pendência.")
+            return
+        self.tabs.set("Logs")
+        self.log_text.insert("end", f"\n==== MANIFESTAR {len(selected)} SELECIONADA(S) ====\n")
+        thread = threading.Thread(
+            target=self._manifestar_thread,
+            args=(selected, "210210"),
+            daemon=True,
+        )
+        thread.start()
+
+    def _manifestar_thread(self, selected: list[tuple[str, str]], tipo_evento: str):
+        try:
+            from services.manifestacao_service import ManifestacaoService
+            from repositories.settings_repository import SettingsRepository
+            settings = SettingsRepository().load()
+            download_dir = Path(settings.download_dir or "downloads")
+            db_path = Path("database/nfe_downloader.db")
+            svc = ManifestacaoService(download_dir, db_path, homologacao=settings.homologacao)
+
+            # Group by company
+            by_cnpj: dict[str, list[str]] = {}
+            for cnpj, chave in selected:
+                by_cnpj.setdefault(cnpj, []).append(chave)
+
+            for cnpj, chaves in by_cnpj.items():
+                cliente = self.company_repo.get_company(cnpj)
+                if not cliente:
+                    self.log_queue.put(f"[Manifestação] Empresa {cnpj} não encontrada no banco.\n")
+                    continue
+                # Temporarily limit pendencias to the selected ones via direct processing
+                for chave in chaves:
+                    if not svc.db.manifestacao_exists(cnpj, chave, tipo_evento):
+                        try:
+                            from core.certificate_handler import CertificateHandler
+                            from core.manifestacao_destinatario import ManifestacaoDestinatarioClient
+                            cert_data = CertificateHandler.load_pfx(
+                                cliente["caminho_certificado_pfx"],
+                                cliente.get("senha_certificado", ""),
+                            )
+                            cli = ManifestacaoDestinatarioClient(
+                                cert_pem=cert_data.cert_pem,
+                                key_pem=cert_data.private_key_pem,
+                                homologacao=settings.homologacao,
+                            )
+                            resp = cli.fazer_manifestacao(cnpj, chave, tipo_evento)
+                            cli.cleanup()
+                            c_stat = str(resp.get("cStat", ""))
+                            x_motivo = str(resp.get("xMotivo", ""))
+                            protocolo = str(resp.get("protocolo", "") or "")
+                            self.log_queue.put(f"[Manif] {chave} cStat={c_stat} {x_motivo}\n")
+                            if c_stat in {"135", "136", "573"}:
+                                svc.db.insert_manifestacao(cnpj, chave, tipo_evento, protocolo or None, "registrado")
+                                svc.db.atualizar_pendencia_status(cnpj, chave, "manifestado", motivo=f"cStat={c_stat} {x_motivo}", protocolo=protocolo or None)
+                            else:
+                                svc.db.atualizar_pendencia_status(cnpj, chave, "erro_manifestacao", motivo=f"cStat={c_stat} {x_motivo}")
+                        except Exception as exc:
+                            self.log_queue.put(f"[Manif] ERRO {chave}: {exc}\n")
+                    else:
+                        self.log_queue.put(f"[Manif] Já manifestado: {chave}\n")
+        except Exception as exc:
+            self.log_queue.put(f"[Manifestação] ERRO: {exc}\n")
+        self.log_queue.put("==== MANIFESTAÇÃO CONCLUÍDA ====\n")
+        self.after(0, self.refresh_pendencias)
+
+    def _reconsultar_selecionadas(self):
+        selected = self._get_selected_pendencias()
+        if not selected:
+            from tkinter import messagebox as _mb
+            _mb.showwarning("Pendências", "Selecione ao menos uma pendência.")
+            return
+        self.tabs.set("Logs")
+        self.log_text.insert("end", f"\n==== RECONSULTAR {len(selected)} SELECIONADA(S) ====\n")
+        thread = threading.Thread(
+            target=self._reconsultar_thread,
+            args=(selected,),
+            daemon=True,
+        )
+        thread.start()
+
+    def _reconsultar_thread(self, selected: list[tuple[str, str]]):
+        try:
+            from services.manifestacao_service import ManifestacaoService
+            from repositories.settings_repository import SettingsRepository
+            settings = SettingsRepository().load()
+            download_dir = Path(settings.download_dir or "downloads")
+            db_path = Path("database/nfe_downloader.db")
+            svc = ManifestacaoService(download_dir, db_path, homologacao=settings.homologacao)
+            for cnpj, chave in selected:
+                cliente = self.company_repo.get_company(cnpj)
+                if not cliente:
+                    self.log_queue.put(f"[Reconsulta] Empresa {cnpj} não encontrada.\n")
+                    continue
+                result = svc.reconsultar_por_chave(cliente, chave, download_dir)
+                if result:
+                    self.log_queue.put(f"[Reconsulta] XML obtido: {chave}\n")
+                    svc.db.atualizar_pendencia_status(cnpj, chave, "resolvida", motivo="XML completo obtido via reconsulta.")
+                else:
+                    self.log_queue.put(f"[Reconsulta] XML ainda não disponível: {chave}\n")
+        except Exception as exc:
+            self.log_queue.put(f"[Reconsulta] ERRO: {exc}\n")
+        self.log_queue.put("==== RECONSULTA CONCLUÍDA ====\n")
+        self.after(0, self.refresh_pendencias)
+
+    def _processar_tudo_pendencias(self):
+        self.tabs.set("Logs")
+        self.log_text.insert("end", "\n==== PROCESSAR TUDO: MANIFESTAR + RECONSULTAR ====\n")
+        thread = threading.Thread(target=self._processar_tudo_thread, daemon=True)
+        thread.start()
+
+    def _processar_tudo_thread(self):
+        try:
+            from services.manifestacao_service import ManifestacaoService
+            from repositories.settings_repository import SettingsRepository
+            settings = SettingsRepository().load()
+            download_dir = Path(settings.download_dir or "downloads")
+            db_path = Path("database/nfe_downloader.db")
+            svc = ManifestacaoService(download_dir, db_path, homologacao=settings.homologacao)
+            clientes = self.company_repo.list_companies()
+            for cliente in clientes:
+                cnpj = cliente.get("cnpj", "")
+                pendencias = svc.db.count_pendencias_manifestacao(cnpj=cnpj)
+                if pendencias == 0:
+                    continue
+                self.log_queue.put(f"[Manif] Processando {cliente.get('razao_social', cnpj)}: {pendencias} pendência(s)...\n")
+                res = svc.processar_pendencias_empresa(
+                    cliente,
+                    tipo_evento="210210",
+                    max_items=50,
+                    log_callback=lambda m: self.log_queue.put(m + "\n"),
+                )
+                self.log_queue.put(
+                    f"[Manif] {cliente.get('razao_social', cnpj)}: "
+                    f"manifestadas={res['manifestadas']} resolvidas={res['resolvidas']} "
+                    f"erros={res['erros']} rejeitadas={res['rejeitadas']}\n"
+                )
+        except Exception as exc:
+            self.log_queue.put(f"[Processar Tudo] ERRO: {exc}\n")
+        self.log_queue.put("==== PROCESSAR TUDO CONCLUÍDO ====\n")
+        self.after(0, self.refresh_pendencias)
+        self.after(0, self.refresh_dashboard)
 
     def _build_logs(self):
         toolbar = ctk.CTkFrame(self.tab_logs)
@@ -259,6 +488,7 @@ class NFeDownloaderGUI(ctk.CTk):
     def refresh_all(self):
         self.refresh_dashboard()
         self.refresh_companies()
+        self.refresh_pendencias()
         self.load_log_file(tail=250)
 
     def refresh_dashboard(self):
@@ -268,9 +498,11 @@ class NFeDownloaderGUI(ctk.CTk):
             entradas = stats.get("entradas_xml_completo", 0)
             saidas = stats.get("saidas_xml_completo", 0)
             bloqueios = self.company_repo.count_bloqueios_sefaz_ativos()
+            pendencias = self.company_repo.db.count_pendencias_manifestacao()
             self.cards["Entradas XML"].configure(text=str(entradas))
             self.cards["Saídas XML"].configure(text=str(saidas))
             self.cards["Bloqueios SEFAZ"].configure(text=str(bloqueios))
+            self.cards["Pendências Manif."].configure(text=str(pendencias))
             last = self.activity_repo.last_run()
             self.cards["Última Execução"].configure(text=(last["status"] if last else "sem histórico"))
             for i in self.runs_tree.get_children():

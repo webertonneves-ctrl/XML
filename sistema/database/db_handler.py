@@ -187,6 +187,12 @@ class DBHandler:
             for col, col_type in required.items():
                 if col not in doc_cols:
                     self.conn.execute(f"ALTER TABLE documentos ADD COLUMN {col} {col_type}")
+
+            # V8.6: add protocolo column to pendencias_manifestacao if not exists
+            pend_cols = {row[1] for row in self.conn.execute("PRAGMA table_info(pendencias_manifestacao)").fetchall()}
+            if "protocolo" not in pend_cols:
+                self.conn.execute("ALTER TABLE pendencias_manifestacao ADD COLUMN protocolo TEXT")
+
             self.conn.commit()
 
     def upsert_cliente(self, cliente: Cliente) -> None:
@@ -750,3 +756,4 @@ class DBHandler:
                     """,
                     (status, motivo, now, cnpj_empresa, chave_nfe),
                 )
+            self.conn.commit()
