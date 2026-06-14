@@ -6,7 +6,7 @@ from datetime import datetime
 from services.execution_service import ExecutionService
 from services.scheduler_engine import SchedulerEngine
 
-APP = "NF-e Downloader V7 Worker"
+APP = "NF-e Downloader V8.6 Worker"
 
 
 def print_log(msg: str) -> None:

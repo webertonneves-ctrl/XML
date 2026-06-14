@@ -21,6 +21,8 @@ class AppSettings:
     pausa_entre_consultas: float = 1.0
     executar_ao_iniciar_servico: bool = False
     intervalo_verificacao_segundos: int = 60
+    backup_dir: str = "backups"
+    backup_keep_days: int = 30
 
 
 class SettingsRepository:

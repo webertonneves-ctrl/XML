@@ -413,13 +413,15 @@ class NFeDownloaderGUI(ctk.CTk):
             ("Data Final Manual", "data_final"),
             ("Max. Empresas em Paralelo", "max_workers"),
             ("Max. Consultas por Empresa", "max_consultas"),
+            ("Pasta de Backup", "backup_dir"),
+            ("Dias de Retenção do Backup", "backup_keep_days"),
         ]
         for i, (label, key) in enumerate(rows):
             ctk.CTkLabel(frame, text=label).grid(row=i, column=0, sticky="w", padx=8, pady=8)
             entry = ctk.CTkEntry(frame, width=520)
             entry.grid(row=i, column=1, sticky="ew", padx=8, pady=8)
             self.inputs[key] = entry
-            if key in {"download_dir", "fonte_saidas"}:
+            if key in {"download_dir", "fonte_saidas", "backup_dir"}:
                 ctk.CTkButton(frame, text="Procurar", width=90, command=lambda k=key: self._browse_folder(k)).grid(row=i, column=2, padx=6)
         ctk.CTkLabel(frame, text="Operação Padrão").grid(row=len(rows), column=0, sticky="w", padx=8, pady=8)
         self.operation_combo = ctk.CTkComboBox(frame, values=["entradas", "saidas", "ambos", "atualizar_todos"], width=220)
@@ -435,19 +437,71 @@ class NFeDownloaderGUI(ctk.CTk):
         frame.grid_columnconfigure(1, weight=1)
 
     def _build_service_tab(self):
-        frame = ctk.CTkFrame(self.tab_servico)
-        frame.pack(fill="both", expand=True, padx=18, pady=18)
+        outer = ctk.CTkScrollableFrame(self.tab_servico)
+        outer.pack(fill="both", expand=True, padx=18, pady=18)
+
+        # ── Inicialização automática com o Windows ───────────────────────────
+        ctk.CTkLabel(
+            outer,
+            text="Inicialização Automática com o Windows",
+            font=ctk.CTkFont(size=16, weight="bold"),
+        ).pack(anchor="w", padx=4, pady=(4, 2))
+
         text = (
-            "Modo recomendado: Windows Service.\n"
-            "Alternativa simples: Task Scheduler executando worker.py --once uma vez por dia.\n\n"
-            "O serviço roda silenciosamente e consulta o horário salvo em Configurações.\n"
-            "O Task Scheduler usa o horário informado no momento da instalação."
+            "Modo recomendado: Windows Service (inicia com o Windows, roda em segundo plano).\n"
+            "Alternativa: Task Scheduler executando worker.py --once uma vez por dia.\n\n"
+            "Em ambos os casos, o sistema consulta todas as empresas cadastradas 1 vez por dia,\n"
+            "no horário definido em Configurações → Horário diário."
         )
-        ctk.CTkLabel(frame, text=text, justify="left", font=ctk.CTkFont(size=14)).pack(anchor="w", padx=18, pady=18)
-        ctk.CTkButton(frame, text="Instalar Windows Service", width=240, command=lambda: self._run_bat("INSTALAR_SERVICO_WINDOWS.bat")).pack(anchor="w", padx=18, pady=8)
-        ctk.CTkButton(frame, text="Remover Windows Service", width=240, command=lambda: self._run_bat("REMOVER_SERVICO_WINDOWS.bat")).pack(anchor="w", padx=18, pady=8)
-        ctk.CTkButton(frame, text="Instalar Task Scheduler", width=240, command=lambda: self._run_bat("INSTALAR_AGENDAMENTO_WINDOWS.bat")).pack(anchor="w", padx=18, pady=8)
-        ctk.CTkButton(frame, text="Remover Task Scheduler", width=240, command=lambda: self._run_bat("REMOVER_AGENDAMENTO_WINDOWS.bat")).pack(anchor="w", padx=18, pady=8)
+        ctk.CTkLabel(outer, text=text, justify="left", font=ctk.CTkFont(size=13)).pack(anchor="w", padx=4, pady=(0, 10))
+
+        btn_row1 = ctk.CTkFrame(outer, fg_color="transparent")
+        btn_row1.pack(anchor="w", padx=4, pady=2)
+        ctk.CTkButton(btn_row1, text="Instalar Windows Service", width=240, command=lambda: self._run_bat("INSTALAR_SERVICO_WINDOWS.bat")).pack(side="left", padx=4)
+        ctk.CTkButton(btn_row1, text="Remover Windows Service", width=240, fg_color="#666666", command=lambda: self._run_bat("REMOVER_SERVICO_WINDOWS.bat")).pack(side="left", padx=4)
+
+        btn_row2 = ctk.CTkFrame(outer, fg_color="transparent")
+        btn_row2.pack(anchor="w", padx=4, pady=(4, 2))
+        ctk.CTkButton(btn_row2, text="Instalar Task Scheduler", width=240, command=lambda: self._run_bat("INSTALAR_AGENDAMENTO_WINDOWS.bat")).pack(side="left", padx=4)
+        ctk.CTkButton(btn_row2, text="Remover Task Scheduler", width=240, fg_color="#666666", command=lambda: self._run_bat("REMOVER_AGENDAMENTO_WINDOWS.bat")).pack(side="left", padx=4)
+
+        # ── Backup automático ────────────────────────────────────────────────
+        ctk.CTkLabel(
+            outer,
+            text="Backup Automático Diário",
+            font=ctk.CTkFont(size=16, weight="bold"),
+        ).pack(anchor="w", padx=4, pady=(22, 2))
+
+        info_text = (
+            "O backup é feito automaticamente uma vez por dia, após a execução diária,\n"
+            "usando a SQLite Backup API (consistente mesmo com WAL ativo).\n"
+            "Pasta e retenção configuradas em Configurações."
+        )
+        ctk.CTkLabel(outer, text=info_text, justify="left", font=ctk.CTkFont(size=13)).pack(anchor="w", padx=4, pady=(0, 8))
+
+        self.backup_info_label = ctk.CTkLabel(
+            outer,
+            text="Último backup: verificando...",
+            font=ctk.CTkFont(size=12),
+            text_color="#aaaaaa",
+        )
+        self.backup_info_label.pack(anchor="w", padx=4, pady=(0, 8))
+
+        btn_row3 = ctk.CTkFrame(outer, fg_color="transparent")
+        btn_row3.pack(anchor="w", padx=4, pady=2)
+        ctk.CTkButton(
+            btn_row3,
+            text="Fazer Backup Agora",
+            width=200,
+            fg_color="#1a5e1a",
+            command=self._backup_now,
+        ).pack(side="left", padx=4)
+        ctk.CTkButton(
+            btn_row3,
+            text="Abrir Pasta Backups",
+            width=180,
+            command=self._open_backup_folder,
+        ).pack(side="left", padx=4)
 
     def _browse_folder(self, key):
         path = filedialog.askdirectory()
@@ -457,9 +511,10 @@ class NFeDownloaderGUI(ctk.CTk):
 
     def _load_settings_to_ui(self):
         s = self.settings_repo.load()
-        for key in ["horario_execucao", "download_dir", "fonte_saidas", "data_inicial", "data_final", "max_workers", "max_consultas"]:
+        for key in ["horario_execucao", "download_dir", "fonte_saidas", "data_inicial", "data_final",
+                    "max_workers", "max_consultas", "backup_dir", "backup_keep_days"]:
             self.inputs[key].delete(0, "end")
-            self.inputs[key].insert(0, str(getattr(s, key)))
+            self.inputs[key].insert(0, str(getattr(s, key, "")))
         self.operation_combo.set(s.operacao_padrao)
         self.todos_periodos_var.set(s.todos_periodos)
         self.homologacao_var.set(s.homologacao)
@@ -479,6 +534,8 @@ class NFeDownloaderGUI(ctk.CTk):
                 max_workers=int(self.inputs["max_workers"].get() or 3),
                 max_consultas=int(self.inputs["max_consultas"].get() or 200),
                 executar_ao_iniciar_servico=bool(self.startup_run_var.get()),
+                backup_dir=self.inputs["backup_dir"].get().strip() or "backups",
+                backup_keep_days=int(self.inputs["backup_keep_days"].get() or 30),
             )
             self.settings_repo.save(s)
             messagebox.showinfo("Configurações", "Configurações salvas com sucesso.")
@@ -489,7 +546,63 @@ class NFeDownloaderGUI(ctk.CTk):
         self.refresh_dashboard()
         self.refresh_companies()
         self.refresh_pendencias()
+        self.refresh_backup_info()
         self.load_log_file(tail=250)
+
+    def refresh_backup_info(self):
+        try:
+            from services.backup_service import BackupService
+            from pathlib import Path as _Path
+            s = self.settings_repo.load()
+            svc = BackupService(
+                _Path("database/nfe_downloader.db"),
+                _Path(s.backup_dir or "backups"),
+                int(s.backup_keep_days or 30),
+            )
+            info = svc.info_resumida()
+            self.backup_info_label.configure(text=f"Último backup: {info}")
+        except Exception:
+            pass
+
+    def _backup_now(self):
+        """Executa backup imediato em thread de background."""
+        import threading as _threading
+        self.backup_info_label.configure(text="Realizando backup...")
+
+        def _run():
+            try:
+                from services.backup_service import BackupService
+                from pathlib import Path as _Path
+                s = self.settings_repo.load()
+                svc = BackupService(
+                    _Path("database/nfe_downloader.db"),
+                    _Path(s.backup_dir or "backups"),
+                    int(s.backup_keep_days or 30),
+                )
+                path = svc.fazer_backup()
+                size_kb = path.stat().st_size / 1024
+                self.log_queue.put(f"[Backup] Concluído: {path.name} ({size_kb:.1f} KB)\n")
+                self.after(0, self.refresh_backup_info)
+                self.after(0, lambda: messagebox.showinfo(
+                    "Backup", f"Backup realizado com sucesso:\n{path.name}\n{size_kb:.1f} KB"
+                ))
+            except Exception as exc:
+                self.log_queue.put(f"[Backup] ERRO: {exc}\n")
+                self.after(0, lambda: messagebox.showerror("Erro no Backup", str(exc)))
+                self.after(0, self.refresh_backup_info)
+
+        _threading.Thread(target=_run, daemon=True).start()
+
+    def _open_backup_folder(self):
+        import subprocess as _sp
+        s = self.settings_repo.load()
+        from pathlib import Path as _Path
+        path = _Path(s.backup_dir or "backups").resolve()
+        path.mkdir(parents=True, exist_ok=True)
+        try:
+            _sp.Popen(["explorer", str(path)])
+        except Exception as exc:
+            messagebox.showerror("Erro", str(exc))
 
     def refresh_dashboard(self):
         try:

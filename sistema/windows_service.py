@@ -17,9 +17,12 @@ from services.scheduler_engine import SchedulerEngine
 
 
 class NFeDownloaderService(win32serviceutil.ServiceFramework):
-    _svc_name_ = "NFeDownloaderV7"
-    _svc_display_name_ = "NF-e Downloader V7 PRO"
-    _svc_description_ = "Executa download incremental diário de XMLs por NSU e importa saídas externas quando configurado."
+    _svc_name_ = "NFeDownloaderV86"
+    _svc_display_name_ = "NF-e Downloader V8.6 PRO"
+    _svc_description_ = (
+        "Executa download incremental diário de XMLs por NSU, "
+        "backup automático do banco de dados e importa saídas externas quando configurado."
+    )
 
     def __init__(self, args):
         super().__init__(args)
@@ -35,10 +38,10 @@ class NFeDownloaderService(win32serviceutil.ServiceFramework):
     def SvcDoRun(self):
         base_dir = Path(__file__).resolve().parent
         os.chdir(base_dir)
-        servicemanager.LogInfoMsg("NF-e Downloader V7 Service iniciado")
+        servicemanager.LogInfoMsg("NF-e Downloader V8.6 Service iniciado")
         self.engine = SchedulerEngine()
         self.engine.loop()
-        servicemanager.LogInfoMsg("NF-e Downloader V7 Service parado")
+        servicemanager.LogInfoMsg("NF-e Downloader V8.6 Service parado")
 
 
 if __name__ == "__main__":
