@@ -1,0 +1,8 @@
+ambiente: producao
+max_workers: 5
+timeout_segundos: 90
+retry:
+  tentativas: 3
+  backoff_segundos: [1,3,8]
+rate_limit:
+  chamadas_por_segundo: 5

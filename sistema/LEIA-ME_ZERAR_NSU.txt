@@ -1,0 +1,21 @@
+ZERAR_NSU - NF-e Downloader
+
+Coloque estes arquivos dentro da pasta raiz do sistema:
+
+sistema\ZERAR_NSU.bat
+sistema\tools\zerar_nsu.py
+
+O BAT foi corrigido para caminhos com espaço, como:
+C:\Users\Weberton Filho\OneDrive\Documentos\PROJETO\sistema
+
+Opções principais:
+1 - Apenas mostrar estado atual.
+2 - Zerar NSU de todas as empresas.
+3 - Zerar NSU de uma empresa pelo CNPJ.
+4 - TESTE COMPLETO: zerar NSU + limpar índice de documentos de todas.
+5 - TESTE COMPLETO: zerar NSU + limpar índice de documentos de uma empresa.
+
+Atenção:
+- A ferramenta cria backup automático em database\backups.
+- Ela NÃO apaga XMLs físicos da pasta downloads.
+- Para baixar tudo novamente em pasta limpa, renomeie downloads para downloads_BACKUP_TESTE antes de rodar o sistema.

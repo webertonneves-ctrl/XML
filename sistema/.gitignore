@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.db
+.env
+.venv/
+venv/
+logs/*.log
+errors/*.xml
+downloads/
+reports/

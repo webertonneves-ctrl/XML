@@ -1,0 +1,15 @@
+{
+  "horario_execucao": "02:00",
+  "operacao_padrao": "ambos",
+  "homologacao": false,
+  "todos_periodos": true,
+  "data_inicial": "",
+  "data_final": "",
+  "download_dir": "downloads",
+  "fonte_saidas": "",
+  "max_workers": 3,
+  "max_consultas": 200,
+  "pausa_entre_consultas": 1.0,
+  "executar_ao_iniciar_servico": false,
+  "intervalo_verificacao_segundos": 60
+}

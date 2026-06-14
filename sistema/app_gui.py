@@ -1,0 +1,435 @@
+from __future__ import annotations
+
+import queue
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from tkinter import filedialog, messagebox, ttk
+
+try:
+    import customtkinter as ctk
+except Exception as exc:  # fallback amigável
+    raise SystemExit(
+        "customtkinter não está instalado. Rode INSTALAR_E_TESTAR.bat ou: pip install customtkinter"
+    ) from exc
+
+from repositories.activity_repository import ActivityRepository
+from repositories.company_repository import CompanyRepository
+from repositories.settings_repository import AppSettings, SettingsRepository
+from services.execution_service import ExecutionService
+
+APP_TITLE = "NF-e Downloader V8.2 PRO"
+
+
+class CompanyDialog(ctk.CTkToplevel):
+    def __init__(self, master, repo: CompanyRepository, company: dict | None = None, on_saved=None):
+        super().__init__(master)
+        self.repo = repo
+        self.company = company or {}
+        self.on_saved = on_saved
+        self.title("Empresa")
+        self.geometry("720x430")
+        self.grab_set()
+
+        self.entries: dict[str, ctk.CTkEntry] = {}
+        fields = [
+            ("Razão Social", "razao_social"),
+            ("CNPJ", "cnpj"),
+            ("UF", "uf"),
+            ("Caminho Certificado PFX", "caminho_certificado_pfx"),
+            ("Senha Certificado", "senha_certificado"),
+            ("Data Início Histórico", "data_inicio_historico"),
+        ]
+        for i, (label, key) in enumerate(fields):
+            ctk.CTkLabel(self, text=label).grid(row=i, column=0, sticky="w", padx=18, pady=(18 if i == 0 else 8, 6))
+            entry = ctk.CTkEntry(self, width=470, show="*" if key == "senha_certificado" else None)
+            entry.grid(row=i, column=1, sticky="ew", padx=12, pady=(18 if i == 0 else 8, 6))
+            entry.insert(0, str(self.company.get(key, "2026-01-01" if key == "data_inicio_historico" else "")))
+            self.entries[key] = entry
+            if key == "caminho_certificado_pfx":
+                ctk.CTkButton(self, text="Procurar", width=90, command=self._browse_pfx).grid(row=i, column=2, padx=8)
+
+        self.grid_columnconfigure(1, weight=1)
+        btns = ctk.CTkFrame(self, fg_color="transparent")
+        btns.grid(row=len(fields), column=0, columnspan=3, sticky="e", padx=18, pady=22)
+        ctk.CTkButton(btns, text="Cancelar", fg_color="#666666", command=self.destroy).pack(side="right", padx=6)
+        ctk.CTkButton(btns, text="Salvar", command=self._save).pack(side="right", padx=6)
+
+    def _browse_pfx(self):
+        path = filedialog.askopenfilename(title="Selecione o certificado A1", filetypes=[("Certificado PFX/P12", "*.pfx *.p12"), ("Todos", "*.*")])
+        if path:
+            self.entries["caminho_certificado_pfx"].delete(0, "end")
+            self.entries["caminho_certificado_pfx"].insert(0, path)
+
+    def _save(self):
+        try:
+            self.repo.save_company(
+                razao_social=self.entries["razao_social"].get(),
+                cnpj=self.entries["cnpj"].get(),
+                uf=self.entries["uf"].get(),
+                caminho_certificado_pfx=self.entries["caminho_certificado_pfx"].get(),
+                senha_certificado=self.entries["senha_certificado"].get(),
+                data_inicio_historico=self.entries["data_inicio_historico"].get(),
+            )
+            if self.on_saved:
+                self.on_saved()
+            self.destroy()
+        except Exception as exc:
+            messagebox.showerror("Erro ao salvar empresa", str(exc))
+
+
+class NFeDownloaderGUI(ctk.CTk):
+    def __init__(self):
+        super().__init__()
+        ctk.set_appearance_mode("dark")
+        ctk.set_default_color_theme("blue")
+        self.title(APP_TITLE)
+        self.geometry("1180x760")
+        self.minsize(1060, 680)
+
+        self.settings_repo = SettingsRepository()
+        self.company_repo = CompanyRepository()
+        self.activity_repo = ActivityRepository()
+        self.execution_service = ExecutionService(self.settings_repo, self.activity_repo)
+        self.log_queue: queue.Queue[str] = queue.Queue()
+        self.running = False
+
+        self._build_layout()
+        self._load_settings_to_ui()
+        self.refresh_all()
+        self.after(400, self._poll_logs)
+        self.after(5000, self._auto_refresh)
+
+    def _build_layout(self):
+        header = ctk.CTkFrame(self, height=72)
+        header.pack(fill="x", padx=16, pady=(16, 8))
+        ctk.CTkLabel(header, text="NF-e Downloader V8.2 PRO", font=ctk.CTkFont(size=24, weight="bold")).pack(side="left", padx=18)
+        self.status_label = ctk.CTkLabel(header, text="Status: pronto", font=ctk.CTkFont(size=14))
+        self.status_label.pack(side="left", padx=22)
+        self.run_button = ctk.CTkButton(header, text="Executar Agora", width=160, height=38, command=self.run_now)
+        self.run_button.pack(side="right", padx=12)
+        ctk.CTkButton(header, text="Abrir Downloads", width=130, command=self.open_downloads).pack(side="right", padx=6)
+        ctk.CTkButton(header, text="Atualizar", width=100, command=self.refresh_all).pack(side="right", padx=6)
+
+        self.tabs = ctk.CTkTabview(self)
+        self.tabs.pack(fill="both", expand=True, padx=16, pady=(4, 16))
+        self.tab_dashboard = self.tabs.add("Dashboard")
+        self.tab_empresas = self.tabs.add("Empresas")
+        self.tab_logs = self.tabs.add("Logs")
+        self.tab_config = self.tabs.add("Configurações")
+        self.tab_servico = self.tabs.add("Agendamento/Serviço")
+
+        self._build_dashboard()
+        self._build_companies()
+        self._build_logs()
+        self._build_config()
+        self._build_service_tab()
+
+    def _build_dashboard(self):
+        self.cards = {}
+        card_frame = ctk.CTkFrame(self.tab_dashboard)
+        card_frame.pack(fill="x", padx=12, pady=12)
+        for title in ["Empresas", "Entradas XML", "Saídas XML", "Bloqueios SEFAZ", "Última Execução"]:
+            card = ctk.CTkFrame(card_frame, width=200, height=96)
+            card.pack(side="left", fill="both", expand=True, padx=8, pady=8)
+            ctk.CTkLabel(card, text=title, font=ctk.CTkFont(size=13)).pack(anchor="w", padx=14, pady=(12, 2))
+            value = ctk.CTkLabel(card, text="-", font=ctk.CTkFont(size=22, weight="bold"))
+            value.pack(anchor="w", padx=14, pady=(2, 12))
+            self.cards[title] = value
+
+        ctk.CTkLabel(self.tab_dashboard, text="Histórico de Execuções", font=ctk.CTkFont(size=16, weight="bold")).pack(anchor="w", padx=18, pady=(8, 4))
+        self.runs_tree = ttk.Treeview(self.tab_dashboard, columns=("inicio", "fim", "origem", "operacao", "status", "mensagem"), show="headings", height=12)
+        for col, width in [("inicio", 150), ("fim", 150), ("origem", 100), ("operacao", 110), ("status", 130), ("mensagem", 450)]:
+            self.runs_tree.heading(col, text=col.upper())
+            self.runs_tree.column(col, width=width, anchor="w")
+        self.runs_tree.pack(fill="both", expand=True, padx=18, pady=(4, 16))
+
+    def _build_companies(self):
+        toolbar = ctk.CTkFrame(self.tab_empresas)
+        toolbar.pack(fill="x", padx=12, pady=12)
+        ctk.CTkButton(toolbar, text="Importar Excel", command=self.import_excel).pack(side="left", padx=6, pady=8)
+        ctk.CTkButton(toolbar, text="Cadastrar Manual", command=self.add_company).pack(side="left", padx=6, pady=8)
+        ctk.CTkButton(toolbar, text="Executar Selecionada", command=self.run_selected_company).pack(side="left", padx=6, pady=8)
+        ctk.CTkButton(toolbar, text="Carga Inicial Selecionada", command=self.run_initial_load_selected).pack(side="left", padx=6, pady=8)
+        ctk.CTkButton(toolbar, text="Editar Selecionada", command=self.edit_company).pack(side="left", padx=6, pady=8)
+        ctk.CTkButton(toolbar, text="Excluir", fg_color="#9a2f2f", command=self.delete_company).pack(side="left", padx=6, pady=8)
+        ctk.CTkButton(toolbar, text="Recarregar", command=self.refresh_companies).pack(side="right", padx=6, pady=8)
+
+        self.company_tree = ttk.Treeview(self.tab_empresas, columns=("razao", "cnpj", "uf", "certificado", "nsu", "hist", "status", "bloqueio"), show="headings")
+        for col, title, width in [("razao", "RAZÃO SOCIAL", 250), ("cnpj", "CNPJ", 130), ("uf", "UF", 45), ("certificado", "CERTIFICADO", 260), ("nsu", "ÚLTIMO NSU", 110), ("hist", "INÍCIO HIST.", 95), ("status", "CARGA INICIAL", 125), ("bloqueio", "BLOQUEIO SEFAZ", 180)]:
+            self.company_tree.heading(col, text=title)
+            self.company_tree.column(col, width=width, anchor="w")
+        self.company_tree.pack(fill="both", expand=True, padx=18, pady=(0, 16))
+
+    def _build_logs(self):
+        toolbar = ctk.CTkFrame(self.tab_logs)
+        toolbar.pack(fill="x", padx=12, pady=12)
+        ctk.CTkButton(toolbar, text="Carregar Log", command=self.load_log_file).pack(side="left", padx=6, pady=8)
+        ctk.CTkButton(toolbar, text="Salvar Log Visível", command=self.save_visible_log).pack(side="left", padx=6, pady=8)
+        ctk.CTkButton(toolbar, text="Limpar Tela", command=lambda: self.log_text.delete("1.0", "end")).pack(side="left", padx=6, pady=8)
+        self.log_text = ctk.CTkTextbox(self.tab_logs, wrap="word", font=ctk.CTkFont(family="Consolas", size=12))
+        self.log_text.pack(fill="both", expand=True, padx=18, pady=(0, 16))
+
+    def _build_config(self):
+        frame = ctk.CTkScrollableFrame(self.tab_config)
+        frame.pack(fill="both", expand=True, padx=18, pady=18)
+        self.inputs = {}
+        rows = [
+            ("Horário diário (HH:MM)", "horario_execucao"),
+            ("Pasta de Download", "download_dir"),
+            ("Fonte de Saídas: ZIP/Pasta Portal NFeWeb/ERP", "fonte_saidas"),
+            ("Data Inicial Manual", "data_inicial"),
+            ("Data Final Manual", "data_final"),
+            ("Max. Empresas em Paralelo", "max_workers"),
+            ("Max. Consultas por Empresa", "max_consultas"),
+        ]
+        for i, (label, key) in enumerate(rows):
+            ctk.CTkLabel(frame, text=label).grid(row=i, column=0, sticky="w", padx=8, pady=8)
+            entry = ctk.CTkEntry(frame, width=520)
+            entry.grid(row=i, column=1, sticky="ew", padx=8, pady=8)
+            self.inputs[key] = entry
+            if key in {"download_dir", "fonte_saidas"}:
+                ctk.CTkButton(frame, text="Procurar", width=90, command=lambda k=key: self._browse_folder(k)).grid(row=i, column=2, padx=6)
+        ctk.CTkLabel(frame, text="Operação Padrão").grid(row=len(rows), column=0, sticky="w", padx=8, pady=8)
+        self.operation_combo = ctk.CTkComboBox(frame, values=["entradas", "saidas", "ambos", "atualizar_todos"], width=220)
+        self.operation_combo.grid(row=len(rows), column=1, sticky="w", padx=8, pady=8)
+
+        self.todos_periodos_var = ctk.BooleanVar(value=True)
+        self.homologacao_var = ctk.BooleanVar(value=False)
+        self.startup_run_var = ctk.BooleanVar(value=False)
+        ctk.CTkCheckBox(frame, text="Incremental por NSU / todos os períodos, separando por mês do XML", variable=self.todos_periodos_var).grid(row=len(rows)+1, column=1, sticky="w", padx=8, pady=8)
+        ctk.CTkCheckBox(frame, text="Homologação", variable=self.homologacao_var).grid(row=len(rows)+2, column=1, sticky="w", padx=8, pady=8)
+        ctk.CTkCheckBox(frame, text="Executar uma vez ao iniciar o serviço", variable=self.startup_run_var).grid(row=len(rows)+3, column=1, sticky="w", padx=8, pady=8)
+        ctk.CTkButton(frame, text="Salvar Configurações", width=200, command=self.save_settings).grid(row=len(rows)+4, column=1, sticky="w", padx=8, pady=18)
+        frame.grid_columnconfigure(1, weight=1)
+
+    def _build_service_tab(self):
+        frame = ctk.CTkFrame(self.tab_servico)
+        frame.pack(fill="both", expand=True, padx=18, pady=18)
+        text = (
+            "Modo recomendado: Windows Service.\n"
+            "Alternativa simples: Task Scheduler executando worker.py --once uma vez por dia.\n\n"
+            "O serviço roda silenciosamente e consulta o horário salvo em Configurações.\n"
+            "O Task Scheduler usa o horário informado no momento da instalação."
+        )
+        ctk.CTkLabel(frame, text=text, justify="left", font=ctk.CTkFont(size=14)).pack(anchor="w", padx=18, pady=18)
+        ctk.CTkButton(frame, text="Instalar Windows Service", width=240, command=lambda: self._run_bat("INSTALAR_SERVICO_WINDOWS.bat")).pack(anchor="w", padx=18, pady=8)
+        ctk.CTkButton(frame, text="Remover Windows Service", width=240, command=lambda: self._run_bat("REMOVER_SERVICO_WINDOWS.bat")).pack(anchor="w", padx=18, pady=8)
+        ctk.CTkButton(frame, text="Instalar Task Scheduler", width=240, command=lambda: self._run_bat("INSTALAR_AGENDAMENTO_WINDOWS.bat")).pack(anchor="w", padx=18, pady=8)
+        ctk.CTkButton(frame, text="Remover Task Scheduler", width=240, command=lambda: self._run_bat("REMOVER_AGENDAMENTO_WINDOWS.bat")).pack(anchor="w", padx=18, pady=8)
+
+    def _browse_folder(self, key):
+        path = filedialog.askdirectory()
+        if path:
+            self.inputs[key].delete(0, "end")
+            self.inputs[key].insert(0, path)
+
+    def _load_settings_to_ui(self):
+        s = self.settings_repo.load()
+        for key in ["horario_execucao", "download_dir", "fonte_saidas", "data_inicial", "data_final", "max_workers", "max_consultas"]:
+            self.inputs[key].delete(0, "end")
+            self.inputs[key].insert(0, str(getattr(s, key)))
+        self.operation_combo.set(s.operacao_padrao)
+        self.todos_periodos_var.set(s.todos_periodos)
+        self.homologacao_var.set(s.homologacao)
+        self.startup_run_var.set(s.executar_ao_iniciar_servico)
+
+    def save_settings(self):
+        try:
+            s = AppSettings(
+                horario_execucao=self.inputs["horario_execucao"].get().strip() or "02:00",
+                operacao_padrao=self.operation_combo.get() or "ambos",
+                homologacao=bool(self.homologacao_var.get()),
+                todos_periodos=bool(self.todos_periodos_var.get()),
+                data_inicial=self.inputs["data_inicial"].get().strip(),
+                data_final=self.inputs["data_final"].get().strip(),
+                download_dir=self.inputs["download_dir"].get().strip() or "downloads",
+                fonte_saidas=self.inputs["fonte_saidas"].get().strip(),
+                max_workers=int(self.inputs["max_workers"].get() or 3),
+                max_consultas=int(self.inputs["max_consultas"].get() or 200),
+                executar_ao_iniciar_servico=bool(self.startup_run_var.get()),
+            )
+            self.settings_repo.save(s)
+            messagebox.showinfo("Configurações", "Configurações salvas com sucesso.")
+        except Exception as exc:
+            messagebox.showerror("Erro", str(exc))
+
+    def refresh_all(self):
+        self.refresh_dashboard()
+        self.refresh_companies()
+        self.load_log_file(tail=250)
+
+    def refresh_dashboard(self):
+        try:
+            self.cards["Empresas"].configure(text=str(self.company_repo.count_companies()))
+            stats = self.activity_repo.stats_documents()
+            entradas = stats.get("entradas_xml_completo", 0)
+            saidas = stats.get("saidas_xml_completo", 0)
+            bloqueios = self.company_repo.count_bloqueios_sefaz_ativos()
+            self.cards["Entradas XML"].configure(text=str(entradas))
+            self.cards["Saídas XML"].configure(text=str(saidas))
+            self.cards["Bloqueios SEFAZ"].configure(text=str(bloqueios))
+            last = self.activity_repo.last_run()
+            self.cards["Última Execução"].configure(text=(last["status"] if last else "sem histórico"))
+            for i in self.runs_tree.get_children():
+                self.runs_tree.delete(i)
+            for r in self.activity_repo.list_runs(60):
+                self.runs_tree.insert("", "end", values=(r.get("inicio"), r.get("fim"), r.get("origem"), r.get("operacao"), r.get("status"), str(r.get("mensagem") or "")[:120]))
+        except Exception:
+            pass
+
+    def refresh_companies(self):
+        for i in self.company_tree.get_children():
+            self.company_tree.delete(i)
+        for c in self.company_repo.list_companies():
+            nsu = self.company_repo.db.get_ult_nsu(c["cnpj"], "distribuicao")
+            bloqueio = self.company_repo.db.get_bloqueio_sefaz_ativo(c["cnpj"])
+            bloqueio_txt = ""
+            if bloqueio:
+                bloqueio_txt = f"até {str(bloqueio.get('bloqueado_ate') or '')[:19]}"
+            self.company_tree.insert("", "end", iid=c["cnpj"], values=(c["razao_social"], c["cnpj"], c["uf"], c["caminho_certificado_pfx"], nsu, c.get("data_inicio_historico", "2026-01-01"), c.get("carga_inicial_status", ""), bloqueio_txt))
+
+    def import_excel(self):
+        path = filedialog.askopenfilename(title="Importar empresas", filetypes=[("Excel", "*.xlsx")])
+        if not path:
+            return
+        try:
+            res = self.company_repo.import_excel(Path(path))
+            msg = f"Importadas com sucesso: {res.sucesso}"
+            if res.falhas:
+                msg += "\n\nFalhas:\n" + "\n".join(res.falhas[:30])
+            messagebox.showinfo("Importação concluída", msg)
+            self.refresh_all()
+        except Exception as exc:
+            messagebox.showerror("Erro ao importar", str(exc))
+
+    def add_company(self):
+        CompanyDialog(self, self.company_repo, on_saved=self.refresh_all)
+
+    def _selected_company(self):
+        sel = self.company_tree.selection()
+        if not sel:
+            messagebox.showwarning("Empresas", "Selecione uma empresa.")
+            return None
+        return self.company_repo.get_company(sel[0])
+
+    def edit_company(self):
+        company = self._selected_company()
+        if company:
+            CompanyDialog(self, self.company_repo, company=company, on_saved=self.refresh_all)
+
+    def delete_company(self):
+        company = self._selected_company()
+        if not company:
+            return
+        if messagebox.askyesno("Excluir", f"Excluir {company['razao_social']}?"):
+            self.company_repo.delete_company(company["cnpj"])
+            self.refresh_all()
+
+    def run_selected_company(self):
+        company = self._selected_company()
+        if not company or self.running:
+            return
+        self.save_settings()
+        self.running = True
+        self.run_button.configure(state="disabled", text="Executando...")
+        self.status_label.configure(text=f"Status: executando {company['cnpj']}")
+        self.tabs.set("Logs")
+        self.log_text.insert("end", f"\n==== EXECUÇÃO MANUAL EMPRESA INICIADA: {company['razao_social']} | {company['cnpj']} ====\n")
+        thread = threading.Thread(target=self._run_company_thread, args=(company["cnpj"], False), daemon=True)
+        thread.start()
+
+    def run_initial_load_selected(self):
+        company = self._selected_company()
+        if not company or self.running:
+            return
+        if not messagebox.askyesno("Carga Inicial", f"Sincronizar histórico desde {company.get('data_inicio_historico', '2026-01-01')} para {company['razao_social']}?\n\nA operação usa NSU incremental e salva somente XML completo 55/65."):
+            return
+        self.company_repo.marcar_carga_inicial_pendente(company["cnpj"], company.get("data_inicio_historico", "2026-01-01"))
+        self.save_settings()
+        self.running = True
+        self.run_button.configure(state="disabled", text="Executando...")
+        self.status_label.configure(text=f"Status: carga inicial {company['cnpj']}")
+        self.tabs.set("Logs")
+        self.log_text.insert("end", f"\n==== CARGA INICIAL EMPRESA INICIADA: {company['razao_social']} | {company['cnpj']} ====\n")
+        thread = threading.Thread(target=self._run_company_thread, args=(company["cnpj"], True), daemon=True)
+        thread.start()
+
+    def _run_company_thread(self, cnpj: str, carga_inicial: bool):
+        ok = self.execution_service.run_company(cnpj, origem="gui", carga_inicial=carga_inicial, log_callback=lambda m: self.log_queue.put(m))
+        self.log_queue.put("\n==== EXECUÇÃO EMPRESA FINALIZADA: " + ("SUCESSO" if ok else "ERRO") + " ====\n")
+        self.running = False
+
+    def run_now(self):
+        if self.running:
+            return
+        self.save_settings()
+        self.running = True
+        self.run_button.configure(state="disabled", text="Executando...")
+        self.status_label.configure(text="Status: executando")
+        self.tabs.set("Logs")
+        self.log_text.insert("end", "\n==== EXECUÇÃO MANUAL INICIADA ====\n")
+        thread = threading.Thread(target=self._run_now_thread, daemon=True)
+        thread.start()
+
+    def _run_now_thread(self):
+        ok = self.execution_service.run_once(origem="gui", log_callback=lambda m: self.log_queue.put(m))
+        self.log_queue.put("\n==== EXECUÇÃO FINALIZADA: " + ("SUCESSO" if ok else "ERRO") + " ====\n")
+        self.running = False
+
+    def _poll_logs(self):
+        try:
+            while True:
+                msg = self.log_queue.get_nowait()
+                self.log_text.insert("end", msg)
+                self.log_text.see("end")
+        except queue.Empty:
+            pass
+        if not self.running:
+            self.run_button.configure(state="normal", text="Executar Agora")
+            self.status_label.configure(text="Status: pronto")
+        self.after(350, self._poll_logs)
+
+    def _auto_refresh(self):
+        self.refresh_dashboard()
+        self.after(5000, self._auto_refresh)
+
+    def load_log_file(self, tail: int = 600):
+        paths = [Path("logs/nfe_downloader.log"), Path("logs/worker.log")]
+        lines: list[str] = []
+        for p in paths:
+            if p.exists():
+                content = p.read_text(encoding="utf-8", errors="ignore").splitlines()
+                lines.append(f"===== {p} =====")
+                lines.extend(content[-tail:])
+        if lines:
+            self.log_text.delete("1.0", "end")
+            self.log_text.insert("end", "\n".join(lines) + "\n")
+
+    def save_visible_log(self):
+        path = filedialog.asksaveasfilename(defaultextension=".txt", filetypes=[("Texto", "*.txt")])
+        if path:
+            Path(path).write_text(self.log_text.get("1.0", "end"), encoding="utf-8")
+            messagebox.showinfo("Log", "Log salvo.")
+
+    def open_downloads(self):
+        path = Path(self.inputs["download_dir"].get() or "downloads").resolve()
+        path.mkdir(parents=True, exist_ok=True)
+        try:
+            subprocess.Popen(["explorer", str(path)])
+        except Exception as exc:
+            messagebox.showerror("Erro", str(exc))
+
+    def _run_bat(self, bat_name: str):
+        bat = Path(bat_name)
+        if not bat.exists():
+            messagebox.showerror("Arquivo não encontrado", str(bat.resolve()))
+            return
+        subprocess.Popen(["cmd", "/c", "start", "", str(bat.resolve())], shell=False)
+
+
+if __name__ == "__main__":
+    app = NFeDownloaderGUI()
+    app.mainloop()
